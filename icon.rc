@@ -1,0 +1,3 @@
+#include <windows.h>
+#define IDI_CALC 100
+IDI_CALC ICON "icon.ico"

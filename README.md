@@ -22,11 +22,13 @@
 | 类别 | 函数 |
 |---|---|
 | 基础 | `abs(x)` `sqrt(x)` `pow(x, y)` `exp(x)` |
-| 对数 | `log(x)` `log10(x)` `log2(x)` |
-| 三角（弧度） | `sin(x)` `cos(x)` `tan(x)` `asin(x)` `acos(x)` `atan(x)` `atan2(y, x)` |
-| 三角（弧度别名） | `sinr(x)` `cosr(x)` `tanr(x)` `asinr(x)` `acosr(x)` `atanr(x)` `atan2r(y, x)` |
-| 三角（角度） | `sind(x)` `cosd(x)` `tand(x)` `asind(x)` `acosd(x)` `atand(x)` `atan2d(y, x)` |
+| 对数 | `log(x, base=e)` `log2(x)` `log10(x)` |
+| 三角（弧度） | `sin(x)` `cos(x)` `tan(x)` `asin(x)` `acos(x)` `atan(x)` |
+| 三角（弧度别名） | `sinr(x)` `cosr(x)` `tanr(x)` `asinr(x)` `acosr(x)` `atanr(x)` |
+| 三角（角度） | `sind(x)` `cosd(x)` `tand(x)` `asind(x)` `acosd(x)` `atand(x)` |
 | 取整 | `int(x)` `floor(x)` `ceil(x)` `round(x)` `trunc(x)` |
+| 公约数/公倍数 | `gcd(x, ...)` `lcm(x, ...)` |
+| 排列/组合 | `perm(n, k)` `comb(n, k)` `P(n, k)` `C(n, k)` |
 | 进制 | `hex(x)` `oct(x)` `bin(x)` `dec(x)`（只改显示格式，不改变数值） |
 
 ### 数学常量
@@ -58,12 +60,13 @@
 需要 MinGW-w64，并把编译器 `bin` 目录加入 `PATH`。在项目源码目录执行：
 
 ```bash
-gcc *.c -o calc.exe -std=c11 -O2 -s -static -municode -mwindows
+windres -O coff icon.rc -o calc.res
+gcc *.c calc.res -o calc.exe -std=c11 -O2 -s -static -municode -mwindows
 ```
 
 ### 界面运行
 
-双击打开 `calc.exe` 即可运行。
+双击打开 `calc.exe` 即可运行，按 Esc 最小化到系统托盘图标，双击托盘图标后恢复。
 
 ### 命令行运行
 

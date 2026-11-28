@@ -69,6 +69,9 @@ void history_next(History *h, char *buf, size_t n);
 /* ============ shell.c ============ */
 int shell_run_command_line(int argc, char **argv);
 
+/* ============ 资源 ID ============ */
+#define IDI_CALC 100
+
 /* ============ 平台相关 ============ */
 const char *calc_log_path(void);
 int  calc_gui_run(void);

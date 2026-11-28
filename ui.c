@@ -9,6 +9,7 @@
 #define _UNICODE
 #endif
 #include <windows.h>
+#include <shellapi.h>   /* Shell_NotifyIcon：系统托盘 */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -17,9 +18,13 @@
 #define IDC_OUT      1001
 #define IDC_IN       1002
 #define IDC_HELP_OK  2001
+#define ID_TRAY_SHOW 3001       /* 托盘右键菜单：显示 */
+#define ID_TRAY_EXIT 3002       /* 托盘右键菜单：退出 */
+#define ID_TRAY_ICON 1          /* 托盘图标 ID */
 #define WM_APP_SUBMIT (WM_APP + 1)
 #define WM_APP_HELP   (WM_APP + 2)
 #define WM_APP_EXIT   (WM_APP + 3)
+#define WM_TRAYICON   (WM_APP + 4)   /* 托盘图标回调消息 */
 
 static HINSTANCE     g_hInst;
 static HWND          g_hwnd;
@@ -34,6 +39,10 @@ static WNDPROC       g_in_old_proc;
 static WNDPROC       g_out_old_proc;
 static WNDPROC       g_help_edit_old_proc;
 static History      *g_hist;
+static HICON         g_icon_small;    /* 小图标 16x16：系统托盘 / 标题栏小图标 */
+static HICON         g_icon_big;      /* 大图标 32x32：Alt-Tab / 任务栏按钮 */
+static NOTIFYICONDATAW g_nid;        /* 系统托盘图标数据 */
+static int           g_tray_added = 0;   /* 托盘图标是否已添加 */
 
 /* ---------- 编码转换 ---------- */
 static wchar_t *u8_to_w(const char *s)
@@ -134,7 +143,7 @@ static LRESULT CALLBACK help_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
 static void show_help(void)
 {
     RECT rc, prc;
-    const int ww = 600, wh = 510;   /* 固定尺寸 */
+    const int ww = 600, wh = 545;   /* 固定尺寸 */
     if (g_help) {
         SetForegroundWindow(g_help);
         if (g_help_text) {
@@ -156,6 +165,8 @@ static void show_help(void)
                 rc.left, rc.top, ww, wh,
                 g_hwnd, NULL, g_hInst, NULL);
     if (!g_help) return;
+    /* 模态：禁用主窗口，帮助窗口关闭前不能操作主界面 */
+    EnableWindow(g_hwnd, FALSE);
     ShowWindow(g_help, SW_SHOW);
     SetForegroundWindow(g_help);
     if (g_help_text) {
@@ -240,6 +251,9 @@ static LRESULT CALLBACK help_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         case WM_DESTROY:
             g_help = NULL;
             g_help_text = NULL;
+            /* 关闭帮助后恢复主窗口可操作，并把焦点还给输入框 */
+            EnableWindow(g_hwnd, TRUE);
+            SetForegroundWindow(g_hwnd);
             SetFocus(g_in);
             return 0;
         default:
@@ -412,11 +426,69 @@ static LRESULT CALLBACK out_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     return CallWindowProcW(g_out_old_proc, hwnd, msg, wp, lp);
 }
 
+/* ---------- 系统托盘 ---------- */
+static void tray_add(void)
+{
+    if (g_tray_added) return;
+    memset(&g_nid, 0, sizeof(g_nid));
+    g_nid.cbSize = sizeof(g_nid);
+    g_nid.hWnd = g_hwnd;
+    g_nid.uID = ID_TRAY_ICON;
+    g_nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
+    g_nid.uCallbackMessage = WM_TRAYICON;
+    g_nid.hIcon = g_icon_small;
+    wcscpy(g_nid.szTip, L"Calculator");
+    if (Shell_NotifyIconW(NIM_ADD, &g_nid))
+        g_tray_added = 1;
+}
+
+static void tray_remove(void)
+{
+    if (!g_tray_added) return;
+    Shell_NotifyIconW(NIM_DELETE, &g_nid);
+    g_tray_added = 0;
+}
+
+/* 从托盘恢复：显示并置前，焦点回输入框 */
+static void restore_from_tray(void)
+{
+    ShowWindow(g_hwnd, SW_SHOW);
+    ShowWindow(g_hwnd, SW_RESTORE);
+    SetForegroundWindow(g_hwnd);
+    if (g_in) SetFocus(g_in);
+}
+
+/* 托盘右键菜单：先置前才能正确弹出并在外部点击后关闭 */
+static void show_tray_menu(void)
+{
+    POINT pt;
+    HMENU menu;
+    if (!GetCursorPos(&pt)) return;
+    menu = CreatePopupMenu();
+    if (!menu) return;
+    AppendMenuW(menu, MF_STRING, ID_TRAY_SHOW, L"显示 Calculator");
+    AppendMenuW(menu, MF_SEPARATOR, 0, NULL);
+    AppendMenuW(menu, MF_STRING, ID_TRAY_EXIT, L"退出");
+    SetForegroundWindow(g_hwnd);
+    TrackPopupMenu(menu, TPM_RIGHTBUTTON, pt.x, pt.y, 0, g_hwnd, NULL);
+    PostMessageW(g_hwnd, WM_NULL, 0, 0);   /* 促使菜单在失焦时关闭 */
+    DestroyMenu(menu);
+}
+
 /* ---------- 主窗口过程 ---------- */
 static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 {
     switch (msg) {
         case WM_CREATE: {
+            /* 应用图标，同时用于标题栏、Alt-Tab 与系统托盘 */
+            /* 按尺寸分别加载：ICON_BIG 用 32x32（Alt-Tab/任务栏），ICON_SMALL 用 16x16。
+               旧代码以 (0,0) 加载只取 ICO 第一个 16x16，再赋给 ICON_BIG，放大后发糊。 */
+            g_icon_small = (HICON)LoadImageW(g_hInst, MAKEINTRESOURCEW(IDI_CALC),
+                                             IMAGE_ICON, 16, 16, LR_DEFAULTCOLOR);
+            g_icon_big = (HICON)LoadImageW(g_hInst, MAKEINTRESOURCEW(IDI_CALC),
+                                           IMAGE_ICON, 32, 32, LR_DEFAULTCOLOR);
+            if (g_icon_big)   SendMessageW(hwnd, WM_SETICON, ICON_BIG,   (LPARAM)g_icon_big);
+            if (g_icon_small) SendMessageW(hwnd, WM_SETICON, ICON_SMALL, (LPARAM)g_icon_small);
             /* 输出区：标准 EDIT，多行、只读（可选中复制）、自动垂直滚动 */
             g_out = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"",
                         WS_CHILD | WS_VISIBLE | WS_VSCROLL | ES_MULTILINE |
@@ -492,12 +564,32 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             show_help();
             return 0;
         case WM_APP_EXIT:
+            /* exit 命令为真正退出：直接销毁窗口 */
             DestroyWindow(hwnd);
+            return 0;
+        case WM_TRAYICON:
+            /* 双击左键恢复窗口；右键弹出菜单 */
+            if (lp == WM_LBUTTONDBLCLK) {
+                restore_from_tray();
+            } else if (lp == WM_RBUTTONUP || lp == WM_CONTEXTMENU) {
+                show_tray_menu();
+            }
+            return 0;
+        case WM_COMMAND:
+            if (LOWORD(wp) == ID_TRAY_SHOW) { restore_from_tray(); return 0; }
+            if (LOWORD(wp) == ID_TRAY_EXIT) { DestroyWindow(hwnd); return 0; }
+            break;
+        case WM_CLOSE:
+            /* 点关闭按钮：隐藏到系统托盘，不真正退出 */
+            ShowWindow(hwnd, SW_HIDE);
             return 0;
         case WM_SETFOCUS:
             SetFocus(g_in);
             return 0;
         case WM_DESTROY:
+            tray_remove();
+            if (g_icon_small) DestroyIcon(g_icon_small);
+            if (g_icon_big)   DestroyIcon(g_icon_big);
             if (g_font) DeleteObject(g_font);
             if (g_brush_white) DeleteObject(g_brush_white);
             PostQuitMessage(0);
@@ -539,7 +631,7 @@ int calc_gui_run(void)
     {
         int sw = GetSystemMetrics(SM_CXSCREEN);
         int sh = GetSystemMetrics(SM_CYSCREEN);
-        int ww = 760, wh = 560;
+        int ww = 760, wh = 580;
         int x = (sw - ww) / 2, y = (sh - wh) / 2;
         if (x < 0) x = 0;
         if (y < 0) y = 0;
@@ -552,6 +644,7 @@ int calc_gui_run(void)
 
     ShowWindow(g_hwnd, SW_SHOW);
     UpdateWindow(g_hwnd);
+    tray_add();   /* 创建系统托盘图标 */
 
     while (GetMessageW(&msg, NULL, 0, 0)) {
         if (msg.message == WM_KEYUP && msg.wParam == VK_F1) continue;
@@ -559,6 +652,12 @@ int calc_gui_run(void)
         if (g_help && msg.message == WM_KEYDOWN && msg.wParam == VK_ESCAPE &&
             (msg.hwnd == g_help || IsChild(g_help, msg.hwnd))) {
             DestroyWindow(g_help);
+            continue;
+        }
+        /* 主窗口 Esc 隐藏到托盘：在消息循环统一拦截，无论焦点在输入框还是结果区都生效 */
+        if (!g_help && msg.message == WM_KEYDOWN && msg.wParam == VK_ESCAPE &&
+            (msg.hwnd == g_hwnd || IsChild(g_hwnd, msg.hwnd))) {
+            PostMessageW(g_hwnd, WM_CLOSE, 0, 0);
             continue;
         }
         TranslateMessage(&msg);
